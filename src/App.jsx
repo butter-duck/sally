@@ -3493,6 +3493,9 @@ export default function App() {
   const params = new URLSearchParams(window.location.search);
   const urlToken = params.get("access");
   const urlAdmin = params.get("admin") === "1";
+  // Public direct-to-report link: skips the survey and the access-token gate.
+  // The Dashboard's own response gate (blur + "Results incoming") still applies.
+  const urlReport = params.get("view") === "report";
   const storedToken = localStorage.getItem(TOKEN_KEY);
 
   const [view, setView] = useState("loading");
@@ -3511,6 +3514,7 @@ export default function App() {
 
       // Determine initial view
       if (urlAdmin) { setView("admin"); return; }
+      if (urlReport) { setView("dashboard"); return; }
       const hasToken = urlToken || storedToken;
       if (hasToken) {
         const found = data.find(r => r.id === (urlToken || storedToken));
