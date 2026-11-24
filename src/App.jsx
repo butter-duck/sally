@@ -125,6 +125,12 @@ const PARTNERS = [
     url: "https://thehomecarecpas.com",
     blurb: "The Home Care CPAs is a woman-owned firm built around one deliberate choice: to serve a social impact industry. The people running home care agencies deserve financial partners who understand their world and show up with expertise, intention, and integrity.",
   },
+  {
+    name: "Alita Health",
+    logo: "/partners/alita.png",
+    url: "https://alitahealth.ai",
+    blurb: "Alita is the front desk that never closes, built for senior care. Home care agencies and post-acute facilities use Alita to respond instantly to every inquiry, qualify every lead automatically, and book interviews, tours, and consultations directly onto the calendar — 24/7, without adding work to their team.",
+  },
 ];
 const OFFICE_ROLES = ["Sales/marketing","Executive assistant/reception","Scheduling/care coordination","Billing","HR/Recruitment","Field supervisor"];
 
