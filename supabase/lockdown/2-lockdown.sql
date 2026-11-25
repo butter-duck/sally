@@ -39,8 +39,9 @@ end
 $$;
 
 -- Work emails only. The pattern and domain list repeat EMAIL_PATTERN and
--- PERSONAL_EMAIL_DOMAINS in src/App.jsx; keep the two in step, or the form
--- will accept answers the database then refuses.
+-- PERSONAL_EMAIL_DOMAINS in src/workEmail.js; keep the two in step, or the
+-- form will accept answers the database then refuses. Step 3 drops this
+-- policy once inserts go through api/submit.js instead.
 create policy "anyone can submit a response with a work email"
   on public.responses for insert to anon, authenticated
   with check (

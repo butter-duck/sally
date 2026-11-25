@@ -2,6 +2,7 @@ import { Fragment, useState, useEffect, useCallback, useRef } from "react";
 import * as d3 from "d3";
 import { PieChart, Pie, Cell, Tooltip, Legend, BarChart, Bar, XAxis, YAxis, CartesianGrid, ResponsiveContainer, LabelList } from "recharts";
 import sallysupportLogo from "./assets/sallysupport-logo.png";
+import { emailProblem } from "./workEmail.js";
 
 // ─── Brand tokens ───────────────────────────────────────────────
 // The seven official palette colors:
@@ -139,28 +140,6 @@ const OFFICE_ROLES = ["Sales/marketing","Executive assistant/reception","Schedul
 // as the partner's name, so a later roster change never rewrites old responses.
 const REFERRAL_SOURCES = ["SallySupport", ...PARTNERS.map(p => p.name), "Other"];
 
-// Q12 takes work emails only. The database insert policy in
-// supabase/lockdown/2-lockdown.sql repeats this pattern and list, so a
-// submission that skips the form is held to the same rule. Keep them in step.
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const PERSONAL_EMAIL_DOMAINS = [
-  "gmail.com","googlemail.com","yahoo.com","yahoo.ca","yahoo.co.uk","ymail.com","rocketmail.com",
-  "outlook.com","hotmail.com","hotmail.ca","hotmail.co.uk","live.com","live.ca","msn.com",
-  "icloud.com","me.com","mac.com","aol.com","gmx.com","gmx.net","mail.com",
-  "proton.me","protonmail.com","pm.me","zohomail.com","yandex.com","yandex.ru",
-  "comcast.net","att.net","sbcglobal.net","verizon.net","cox.net","charter.net",
-  "earthlink.net","bellsouth.net","shaw.ca","rogers.com","sympatico.ca",
-];
-
-// Null when the email is acceptable, otherwise the message to show.
-function emailProblem(email) {
-  const e = email.trim().toLowerCase();
-  if (!EMAIL_PATTERN.test(e)) return "Enter a full email address, like you@youragency.com.";
-  if (PERSONAL_EMAIL_DOMAINS.includes(e.split("@")[1]))
-    return "Please use your agency's work email. Personal addresses like Gmail or Outlook can't be accepted.";
-  return null;
-}
-
 // Category charts — anything whose slices are not office roles. Ordered so
 // navy and teal always lead, and so adjacent slices stay distinguishable.
 const CHART_PALETTE = ["#1A2B4A", "#2ABFAA", "#F4A623", "#6C7EAA", "#4A90C4", "#7ECFC3"];
@@ -200,6 +179,9 @@ const DUMMY_SEED = [{"id": "x1945nq45347", "ts": 1781589915144, "q1": "Virginia"
 const SUPABASE_URL = "https://zpuewrcmqptccvfhgmgm.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpwdWV3cmNtcXB0Y2N2ZmhnbWdtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODEyMTM3ODUsImV4cCI6MjA5Njc4OTc4NX0.RlES5BRWyGKGnRsvq0_0K5pPDGE_NdHaZFAFwvIU1kE";
 const TOKEN_KEY = "sallysupport_token";
+// Cloudflare Turnstile site key. It's public by design; the matching secret
+// key lives only in Vercel, where api/submit.js uses it.
+const TURNSTILE_SITE_KEY = "PASTE-TURNSTILE-SITE-KEY";
 
 async function sbFetch(path, options = {}) {
   const res = await fetch(SUPABASE_URL + path, {
@@ -278,23 +260,24 @@ async function loadResponses() {
   }
 }
 
-async function addResponse(response) {
+// Responses are saved by our own server function (api/submit.js), which
+// verifies the Turnstile bot check first; the anon key can't insert. A failure
+// throws with a message fit to show the respondent, so they can try again
+// rather than see a thank-you for answers that were never saved.
+async function submitResponse(response, turnstileToken) {
+  let res;
   try {
-    await sbFetch("/rest/v1/responses", {
+    res = await fetch("/api/submit", {
       method: "POST",
-      prefer: "return=minimal",
-      body: JSON.stringify({ id: response.id, data: response }),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ response, turnstileToken }),
     });
   } catch(e) {
-    // Supabase unavailable (e.g. sandbox) — fall back to localStorage
-    console.warn("Supabase unavailable, using localStorage:", e.message);
-    try {
-      const raw = localStorage.getItem("ss_fallback") || "[]";
-      const arr = JSON.parse(raw);
-      arr.push(response);
-      localStorage.setItem("ss_fallback", JSON.stringify(arr));
-    } catch(le) { console.error("localStorage fallback failed:", le); }
+    throw new Error("Couldn't reach the server. Check your connection and try again.");
   }
+  if (res.ok) return;
+  const body = await res.json().catch(() => ({}));
+  throw new Error(body.error || "Something went wrong saving your answers. Please try again.");
 }
 
 // Full responses, emails included. Throws on a wrong password, which is how
@@ -787,6 +770,56 @@ function Q12({ email, onEmail, consent, onConsent }) {
 }
 
 
+// Bot check on the last step. Most people just see "Success!" and never
+// click anything. Each token works once, so the Survey remounts this (by
+// changing its key) to get a fresh one after a failed submit.
+let turnstileScript = null;
+function loadTurnstile() {
+  if (!turnstileScript) {
+    turnstileScript = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      s.async = true;
+      s.onload = () => resolve(window.turnstile);
+      s.onerror = () => { turnstileScript = null; s.remove(); reject(new Error("Turnstile failed to load")); };
+      document.head.appendChild(s);
+    });
+  }
+  return turnstileScript;
+}
+
+function BotCheck({ onToken }) {
+  const box = useRef(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let widgetId = null, gone = false;
+    loadTurnstile().then(turnstile => {
+      if (gone) return;
+      widgetId = turnstile.render(box.current, {
+        sitekey: TURNSTILE_SITE_KEY,
+        theme: "light",
+        callback: token => { setFailed(false); onToken(token); },
+        "expired-callback": () => onToken(""),
+        "error-callback": () => { onToken(""); setFailed(true); },
+      });
+    }).catch(() => setFailed(true));
+    return () => {
+      gone = true;
+      onToken("");
+      if (widgetId !== null) window.turnstile.remove(widgetId);
+    };
+  }, []);
+  return (
+    <div style={{marginTop:20}}>
+      <div ref={box} />
+      {failed && <p role="alert" style={{fontSize:14,color:"#C0392B",marginTop:8}}>
+        The security check couldn't finish. Reload the page and try again. If it keeps failing,
+        turn off ad or script blockers for this site.
+      </p>}
+    </div>
+  );
+}
+
 // Q13 — Highest turnover role
 function Q13({ value, onChange }) {
   return (
@@ -852,6 +885,8 @@ function Survey({ onComplete }) {
   const [q12Email,setQ12Email] = useState("");  const [q12Consent,setQ12Consent] = useState(false);
   const [q13,setQ13] = useState("");
   const [q14,setQ14] = useState("");  const [q14Other,setQ14Other] = useState("");
+  const [botToken,setBotToken] = useState("");  const [botCheckKey,setBotCheckKey] = useState(0);
+  const [submitting,setSubmitting] = useState(false);  const [submitError,setSubmitError] = useState("");
 
   const canNext = [
     ()=>!!q1,
@@ -867,7 +902,7 @@ function Survey({ onComplete }) {
     ()=>!!q11,
     ()=>!!q13,
     ()=>!!q14&&(q14!=="Other"||q14Other.trim()),
-    ()=>!emailProblem(q12Email),
+    ()=>!emailProblem(q12Email)&&!!botToken&&!submitting,
   ][step-1]?.();
 
   async function next() {
@@ -877,6 +912,9 @@ function Survey({ onComplete }) {
   function back() { setStep(s=>s-1); }
 
   async function submit() {
+    // The disabled button only blocks the mouse; Enter can still reach here.
+    if (submitting || !botToken) return;
+    setSubmitting(true);  setSubmitError("");
     const token = genToken();
     const response = {
       id: token,
@@ -894,7 +932,13 @@ function Survey({ onComplete }) {
       q13,
       q14: q14==="Other"?`Other: ${q14Other}`:q14,
     };
-    await addResponse(response);
+    try {
+      await submitResponse(response, botToken);
+    } catch(e) {
+      // Cloudflare accepts each token once, so remount the check for a new one.
+      setSubmitError(e.message);  setBotCheckKey(k=>k+1);  setSubmitting(false);
+      return;
+    }
     localStorage.setItem(TOKEN_KEY, token);
     onComplete(token);
   }
@@ -913,12 +957,16 @@ function Survey({ onComplete }) {
     <Q11 value={q11} onChange={setQ11} positions={q11Positions} onPositions={setQ11Positions}/>,
     <Q13 value={q13} onChange={setQ13}/>,
     <Q14 value={q14} onChange={setQ14} otherText={q14Other} onOtherText={setQ14Other}/>,
-    <Q12 email={q12Email} onEmail={setQ12Email} consent={q12Consent} onConsent={setQ12Consent}/>,
+    <>
+      <Q12 email={q12Email} onEmail={setQ12Email} consent={q12Consent} onConsent={setQ12Consent}/>
+      <BotCheck key={botCheckKey} onToken={setBotToken}/>
+      {submitError && <p role="alert" style={{fontSize:14,color:"#C0392B",marginTop:12}}>{submitError}</p>}
+    </>,
   ];
 
   return (
     <SurveyShell step={step} total={TOTAL} onNext={next} onBack={back}
-      nextLabel={step===TOTAL?"Submit responses":"Continue"} nextDisabled={!canNext}>
+      nextLabel={step<TOTAL?"Continue":submitting?"Submitting…":"Submit responses"} nextDisabled={!canNext}>
       {stepContent[step-1]}
     </SurveyShell>
   );
