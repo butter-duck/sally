@@ -181,7 +181,7 @@ const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZ
 const TOKEN_KEY = "sallysupport_token";
 // Cloudflare Turnstile site key. It's public by design; the matching secret
 // key lives only in Vercel, where api/submit.js uses it.
-const TURNSTILE_SITE_KEY = "PASTE-TURNSTILE-SITE-KEY";
+const TURNSTILE_SITE_KEY = "0x4AAAAAAGc4R-rrnlhenrle";
 
 async function sbFetch(path, options = {}) {
   const res = await fetch(SUPABASE_URL + path, {
